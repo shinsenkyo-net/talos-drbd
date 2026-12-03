@@ -1,0 +1,42 @@
+name: verify
+
+# Checks pushed installers without rebuilding: the UKI cmdline has no
+# module.sig_enforce and has the node's kernel args. build.yml runs the same
+# check right after pushing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      installers:
+        description: "space-separated <node>=<installer@sha256:...>"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      INSTALLERS: ${{ inputs.installers }}
+    steps:
+      - uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+      - name: UKI cmdline
+        run: |
+          set -euo pipefail
+          declare -A args=([zig]="usbcore.autosuspend=-1" [blink]="" [wtr]="" [tenma]="")
+          for pair in $INSTALLERS; do
+            node=${pair%%=*} ref=${pair#*=}
+            [[ -v "args[$node]" ]] || { echo "::error::unknown node $node"; exit 1; }
+            echo "=== $node $ref"
+            rm -rf inst && mkdir inst && crane export "$ref" - | tar -x -C inst
+            src=$(find inst -name vmlinuz.efi | head -1)
+            [ -n "$src" ] || { echo "::error::$node: no vmlinuz.efi"; exit 1; }
+            sudo cp "$src" uki.efi; sudo chown "$USER" uki.efi
+            objcopy -O binary --only-section=.cmdline uki.efi cmdline.txt
+            tr '\0' '\n' < cmdline.txt; echo
+            ! grep -q 'module.sig_enforce' cmdline.txt || { echo "::error::$node: module.sig_enforce on the cmdline"; exit 1; }
+            for a in ${args[$node]}; do grep -qF -- "$a" cmdline.txt || { echo "::error::$node: $a missing"; exit 1; }; done
+            echo "$node: ok"
+          done

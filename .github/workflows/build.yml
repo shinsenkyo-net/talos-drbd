@@ -243,9 +243,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir inst && crane export "$REF" - | tar -x -C inst
-          uki=$(find inst -name vmlinuz.efi | head -1)
-          [ -n "$uki" ] || { echo "::error::no vmlinuz.efi in the installer"; exit 1; }
-          objcopy -O binary --only-section=.cmdline "$uki" cmdline.txt
+          src=$(find inst -name vmlinuz.efi | head -1)
+          [ -n "$src" ] || { echo "::error::no vmlinuz.efi in the installer"; exit 1; }
+          sudo cp "$src" uki.efi; sudo chown "$USER" uki.efi   # root-only in the image
+          objcopy -O binary --only-section=.cmdline uki.efi cmdline.txt
           tr '\0' '\n' < cmdline.txt; echo
           ! grep -q 'module.sig_enforce' cmdline.txt || { echo "::error::module.sig_enforce still on the cmdline"; exit 1; }
           for a in $ARGS; do grep -qF -- "$a" cmdline.txt || { echo "::error::$a missing from the cmdline"; exit 1; }; done
