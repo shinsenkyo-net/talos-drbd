@@ -1,0 +1,49 @@
+From a19a3b38a3c1abd4ac18e6e244e457b8b5113aac Mon Sep 17 00:00:00 2001
+From: Lars Ellenberg <lars.ellenberg@linbit.com>
+Date: Tue, 24 Nov 2026 14:27:39 +0000
+Subject: [PATCH] drbd: submit collected resync discards when a sync target
+ pauses
+
+A sync target with two sync sources can stall for good: one leg stays
+SyncTarget without progress, the other PausedSyncT with
+resync-suspended:dependency. A thin resync that is aborted, for example
+by check_resync_source(), stalls the same way.
+
+receive_rs_deallocated() collects adjacent P_RS_DEALLOCATED replies
+into a discard range and submits it only when a later reply ends the
+range, but rs_sectors_came_in() counts the replies at once. When a leg
+stops making requests with such a range at the tail of resync_requests,
+no later reply comes, and the collected requests stay READY_TO_SEND.
+Requests of another leg for the same sectors defer to them.
+
+Fix this by ending the range at the tail in w_resync_timer(), right
+before it marks a leg that is no longer SyncTarget inactive, as
+drbd_last_resync_request() already does when a resync ends. Doing it in
+resync_work serializes it with make_resync_request(); marking the tail
+from the state change races with a request batch that is still being
+made and leaves a new, unmarked range behind the mark.
+
+Signed-off-by: Lars Ellenberg <lars.ellenberg@linbit.com>
+Signed-off-by: Philipp Reisner <philipp.reisner@linbit.com>
+[backported to drbd-9.3.5: the change is unchanged; only the hunk's context
+ differs (9.3.5 has a blank line after the declarations)]
+---
+ drbd/drbd_sender.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drbd/drbd_sender.c b/drbd/drbd_sender.c
+index bd2534c..84e0cdb 100644
+--- a/drbd/drbd_sender.c
++++ b/drbd/drbd_sender.c
+@@ -743,6 +743,11 @@ int w_resync_timer(struct drbd_work *w, int cancel)
+ 			struct drbd_resource *resource = peer_device->device->resource;
+ 			unsigned long irq_flags;
+ 
++			/* No further request ends a discard range collected at the tail.
++			 * In resync_work, this cannot race with make_resync_request().
++			 */
++			drbd_last_resync_request(peer_device, false);
++
+ 			begin_state_change(resource, &irq_flags, 0);
+ 			peer_device->resync_active[NEW] = false;
+ 			end_state_change(resource, &irq_flags, "resync-inactive");

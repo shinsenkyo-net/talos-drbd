@@ -1,0 +1,38 @@
+name: upstream-watch
+
+# Weekly: is the fix this repository carries in a LINBIT release, and in a Talos
+# release? Opens an issue per finding (scripts/upstream-watch.sh), which notifies
+# the repository's watchers. A failed run (e.g. an upstream layout change) sends
+# the usual failed-workflow email.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays 06:17 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+  actions: write   # keepalive below
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check LINBIT and Talos releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/upstream-watch.sh --issue
+
+      # GitHub disables scheduled workflows in a public repository after 60 days
+      # without activity; re-enabling resets that timer.
+      - name: Keep this schedule alive
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/upstream-watch.yml/enable"

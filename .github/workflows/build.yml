@@ -1,0 +1,251 @@
+name: build
+
+# Builds, for Talos v1.13.13 on amd64:
+#   ghcr.io/shinsenkyo-net/drbd:<ver>                  system extension: DRBD 9.3.5 + patches/
+#   ghcr.io/shinsenkyo-net/<node>-installer:<tag>      installers for zig, blink, wtr: their
+#                                                      official extensions with our drbd in
+#                                                      place of siderolabs/drbd; UKI without
+#                                                      module.sig_enforce
+# tenma's installer is built by shinsenkyo-net/talos-gpu-unlock (DRBD_EXTENSION there).
+
+on:
+  workflow_dispatch:
+    inputs:
+      push:
+        description: push images (false = build only)
+        type: boolean
+        default: true
+      reuse_run:
+        description: take the module from this earlier run's artifact instead of rebuilding
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+  actions: read
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+env:
+  TALOS: v1.13.13
+  DRBD: 9.3.5
+  PKGS_REPO: shinsenkyo-net/sidero-pkgs
+  PKGS_REF: 6558de81c45e6b27ab89568891eeb26f650bdb36   # PKGS v1.13.0-83-g6558de8, pinned by Talos v1.13.13
+  REGISTRY: ghcr.io/shinsenkyo-net
+
+jobs:
+  module:
+    if: inputs.reuse_run == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.PKGS_REPO }}
+          ref: ${{ env.PKGS_REF }}
+          path: pkgs
+          persist-credentials: false
+
+      # The full Talos kernel build needs more disk than the runner has free.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost
+          df -h /
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+
+      - name: Add patches/ to drbd-pkg
+        run: |
+          grep -q "drbd_version: $DRBD$" pkgs/Pkgfile || { echo "::error::pkgs $PKGS_REF does not pin drbd $DRBD"; exit 1; }
+          scripts/patch-pkgs.sh pkgs
+
+      - name: Build drbd-pkg against the Talos kernel (bldr kernel-build)
+        working-directory: pkgs
+        run: |
+          docker buildx build --file=Pkgfile --target=drbd-pkg \
+            --platform=linux/amd64 --provenance=false --sbom=false --progress=plain \
+            --output=type=local,dest="$RUNNER_TEMP/module" .
+          find "$RUNNER_TEMP/module" -type f | sed "s#$RUNNER_TEMP/module##"
+
+      - name: Check against Sidero's drbd extension
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          ref=$RUNNER_TEMP/ref; mkdir -p "$ref"
+          img=$(crane export "ghcr.io/siderolabs/extensions:$TALOS" - | tar -xO image-digests | grep -E "^ghcr.io/siderolabs/drbd:" | head -1)
+          [ -n "$img" ] || { echo "::error::drbd not in extensions:$TALOS"; exit 1; }
+          echo "reference: $img"
+          crane export --platform linux/amd64 "$img" - | tar -x -C "$ref"
+          # same files (the official extension has them under rootfs/)
+          (cd "$ref/rootfs" && find usr -type f | sort) > "$RUNNER_TEMP/theirs.files"
+          (cd "$RUNNER_TEMP/module" && find usr -type f | sort) > "$RUNNER_TEMP/mine.files"
+          diff "$RUNNER_TEMP/theirs.files" "$RUNNER_TEMP/mine.files" || { echo "::error::file list differs from $img"; exit 1; }
+          echo "files: $(wc -l < "$RUNNER_TEMP/mine.files"), same as the official extension"
+          for k in $(cd "$RUNNER_TEMP/module" && find usr -name '*.ko'); do
+            mine=$RUNNER_TEMP/module/$k theirs=$ref/rootfs/$k
+            [ "$(/sbin/modinfo -F vermagic "$mine")" = "$(/sbin/modinfo -F vermagic "$theirs")" ] || { echo "::error::$k vermagic differs"; exit 1; }
+            [ "$(/sbin/modinfo -F version "$mine")" = "$(/sbin/modinfo -F version "$theirs")" ] || { echo "::error::$k version differs"; exit 1; }
+            /sbin/modprobe --dump-modversions "$mine" | sort -k2 > "$RUNNER_TEMP/m"
+            /sbin/modprobe --dump-modversions "$theirs" | sort -k2 > "$RUNNER_TEMP/t"
+            bad=$(join -1 2 -2 2 "$RUNNER_TEMP/m" "$RUNNER_TEMP/t" | awk '$2 != $3')
+            [ -z "$bad" ] || { echo "::error::$k modversion CRCs differ:"; echo "$bad"; exit 1; }
+            echo "$(basename "$k"): vermagic $(/sbin/modinfo -F vermagic "$mine" | cut -d' ' -f1), version $(/sbin/modinfo -F version "$mine"), $(join -1 2 -2 2 "$RUNNER_TEMP/m" "$RUNNER_TEMP/t" | wc -l) CRCs match"
+          done
+          # the build tag carries the applied upstream commits; the official one does not
+          ko=$(find "$RUNNER_TEMP/module" -name drbd.ko)
+          strings "$ko" > "$RUNNER_TEMP/strings"
+          tag=$(grep -m1 '^GIT-hash: ' "$RUNNER_TEMP/strings")
+          echo "build tag: $tag"
+          for p in patches/*.patch; do
+            c=$(sed -n '1s/^From \([0-9a-f]\{8\}\).*/\1/p' "$p")
+            grep -qF "+$c" <<<"$tag" || { echo "::error::+$c missing from the build tag"; exit 1; }
+          done
+          cmp -s "$ko" "$(find "$ref" -name drbd.ko)" && { echo "::error::drbd.ko is identical to the official one"; exit 1; } || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: module
+          path: ${{ runner.temp }}/module
+          retention-days: 7
+
+  extension:
+    needs: module
+    if: ${{ !cancelled() && needs.module.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      ref: ${{ steps.push.outputs.ref }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: module
+          path: ${{ runner.temp }}/module
+          run-id: ${{ inputs.reuse_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+
+      - name: Assemble the extension
+        id: meta
+        run: |
+          set -euo pipefail
+          fixes=$(for p in patches/*.patch; do sed -n '1s/^From \([0-9a-f]\{8\}\).*/\1/p' "$p"; done | paste -sd. -)
+          version="$DRBD-$fixes-$TALOS-g${GITHUB_SHA::7}"
+          ctx=$RUNNER_TEMP/ctx
+          mkdir -p "$ctx/rootfs"
+          cp -a "$RUNNER_TEMP/module/usr" "$ctx/rootfs/"
+          sed "s/@VERSION@/$version/" extension/manifest.yaml.in > "$ctx/manifest.yaml"
+          cp extension/Dockerfile "$ctx/"
+          find "$ctx" -type f | sed "s#$ctx##" | sort
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build the image locally
+        run: |
+          docker build --platform linux/amd64 \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.licenses="GPL-2.0-only" \
+            -t drbd:local "$RUNNER_TEMP/ctx"
+          docker save drbd:local -o "$RUNNER_TEMP/ext.tar"
+
+      - name: Push
+        id: push
+        if: inputs.push
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+          ref="$REGISTRY/drbd:${{ steps.meta.outputs.version }}"
+          crane push "$RUNNER_TEMP/ext.tar" "$ref"
+          echo "ref=$ref@$(crane digest "$ref")" >> "$GITHUB_OUTPUT"
+          echo "- extension: \`$ref@$(crane digest "$ref")\`" >> "$GITHUB_STEP_SUMMARY"
+
+  installer:
+    needs: extension
+    if: ${{ !cancelled() && inputs.push && needs.extension.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each node's schematic (talos-local-cluster/schematics/<node>.yaml), with
+        # siderolabs/drbd replaced by ours. Keep these in step with the schematics.
+        include:
+          - node: zig
+            extensions: i915 intel-ucode
+            kernel_args: usbcore.autosuspend=-1
+          - node: blink
+            extensions: cloudflared intel-ucode
+            kernel_args: ""
+          - node: wtr
+            extensions: cloudflared i915 intel-ucode zfs
+            kernel_args: ""
+    steps:
+      - uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+
+      - name: Resolve the official extensions by digest
+        env:
+          EXTS: ${{ matrix.extensions }}
+        run: |
+          set -euo pipefail
+          crane export "ghcr.io/siderolabs/extensions:$TALOS" - | tar -xO image-digests > "$RUNNER_TEMP/digests"
+          : > "$RUNNER_TEMP/exts"
+          for e in $EXTS; do
+            img=$(grep -E "^ghcr.io/siderolabs/$e:" "$RUNNER_TEMP/digests" | head -1)
+            [ -n "$img" ] || { echo "::error::$e not in extensions:$TALOS"; exit 1; }
+            echo "$img" | tee -a "$RUNNER_TEMP/exts"
+          done
+          echo "${{ needs.extension.outputs.ref }}" | tee -a "$RUNNER_TEMP/exts"
+
+      - name: Build the installer (imager)
+        env:
+          ARGS: ${{ matrix.kernel_args }}
+        run: |
+          set -euo pipefail
+          args=()
+          while read -r img; do args+=(--system-extension-image "$img"); done < "$RUNNER_TEMP/exts"
+          for a in $ARGS; do args+=(--extra-kernel-arg "$a"); done
+          mkdir -p "$RUNNER_TEMP/out"
+          docker run --rm --privileged -v /dev:/dev --tmpfs /tmp:rw,exec,size=4g \
+            -v "$RUNNER_TEMP/out:/out" \
+            "ghcr.io/siderolabs/imager:$TALOS" \
+            installer --arch amd64 "${args[@]}" \
+            --extra-kernel-arg=-module.sig_enforce \
+            --output /out
+          ls -la "$RUNNER_TEMP/out"
+
+      - name: Push
+        id: push
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+          ref="$REGISTRY/${{ matrix.node }}-installer:$TALOS-drbd-${{ github.run_number }}-${GITHUB_SHA::7}"
+          crane push "$RUNNER_TEMP/out/installer-amd64.tar" "$ref"
+          digest_ref="${ref%%:*}@$(crane digest "$ref")"
+          echo "ref=$digest_ref" >> "$GITHUB_OUTPUT"
+          echo "- ${{ matrix.node }}: \`$digest_ref\`" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/  - /' "$RUNNER_TEMP/exts" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the pushed installer's UKI cmdline
+        env:
+          REF: ${{ steps.push.outputs.ref }}
+          ARGS: ${{ matrix.kernel_args }}
+        run: |
+          set -euo pipefail
+          mkdir inst && crane export "$REF" - | tar -x -C inst
+          uki=$(find inst -name vmlinuz.efi | head -1)
+          [ -n "$uki" ] || { echo "::error::no vmlinuz.efi in the installer"; exit 1; }
+          objcopy -O binary --only-section=.cmdline "$uki" cmdline.txt
+          tr '\0' '\n' < cmdline.txt; echo
+          ! grep -q 'module.sig_enforce' cmdline.txt || { echo "::error::module.sig_enforce still on the cmdline"; exit 1; }
+          for a in $ARGS; do grep -qF -- "$a" cmdline.txt || { echo "::error::$a missing from the cmdline"; exit 1; }; done

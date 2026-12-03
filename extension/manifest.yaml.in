@@ -1,0 +1,13 @@
+version: v1alpha1
+metadata:
+  # Same name as siderolabs/drbd, which it replaces: never install both.
+  name: drbd
+  version: "@VERSION@"
+  author: shinsenkyo-net
+  description: |
+    DRBD kernel modules built against a specific Talos version, from LINBIT's
+    release plus the upstream commits in patches/ that no release has yet.
+    Not signed with the Talos key: boot without module.sig_enforce.
+  compatibility:
+    talos:
+      version: ">= v1.13.13"
