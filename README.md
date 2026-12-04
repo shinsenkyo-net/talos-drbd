@@ -22,7 +22,7 @@ same, only the hunk context differs.
 | Image | What it is |
 |---|---|
 | `ghcr.io/shinsenkyo-net/drbd:<ver>` | System extension named `drbd`, a drop-in for `siderolabs/drbd` |
-| `ghcr.io/shinsenkyo-net/{zig,blink,wtr}-installer:<tag>` | Installers: each node's official extensions with this `drbd` in place of Sidero's; UKI without `module.sig_enforce` |
+| `ghcr.io/shinsenkyo-net/{zig,blink,wtr,xe,sli}-installer:<tag>` | Installers: each node's official extensions with this `drbd` in place of Sidero's; UKI without `module.sig_enforce` |
 
 - The modules are built by bldr inside Sidero's `pkgs`, at the commit Talos
   v1.13.13 pins, from Sidero's own `drbd-pkg`. [`scripts/patch-pkgs.sh`](scripts/patch-pkgs.sh)

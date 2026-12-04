@@ -2,7 +2,7 @@ name: build
 
 # Builds, for Talos v1.13.13 on amd64:
 #   ghcr.io/shinsenkyo-net/drbd:<ver>                  system extension: DRBD 9.3.5 + patches/
-#   ghcr.io/shinsenkyo-net/<node>-installer:<tag>      installers for zig, blink, wtr: their
+#   ghcr.io/shinsenkyo-net/<node>-installer:<tag>      installers for zig, blink, wtr, xe, sli: their
 #                                                      official extensions with our drbd in
 #                                                      place of siderolabs/drbd; UKI without
 #                                                      module.sig_enforce
@@ -189,6 +189,12 @@ jobs:
             kernel_args: ""
           - node: wtr
             extensions: cloudflared i915 intel-ucode zfs
+            kernel_args: ""
+          - node: xe        # xe01, xe02, xe03
+            extensions: amdgpu intel-ucode realtek-firmware
+            kernel_args: ""
+          - node: sli
+            extensions: i915 intel-ucode nonfree-kmod-nvidia-lts nvidia-container-toolkit-lts
             kernel_args: ""
     steps:
       - uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7

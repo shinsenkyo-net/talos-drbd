@@ -25,7 +25,7 @@ jobs:
       - name: UKI cmdline
         run: |
           set -euo pipefail
-          declare -A args=([zig]="usbcore.autosuspend=-1" [blink]="" [wtr]="" [tenma]="")
+          declare -A args=([zig]="usbcore.autosuspend=-1" [blink]="" [wtr]="" [xe]="" [sli]="" [tenma]="")
           for pair in $INSTALLERS; do
             node=${pair%%=*} ref=${pair#*=}
             [[ -v "args[$node]" ]] || { echo "::error::unknown node $node"; exit 1; }
