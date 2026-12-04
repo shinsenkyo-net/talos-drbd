@@ -251,7 +251,7 @@ jobs:
           mkdir inst && crane export "$REF" - | tar -x -C inst
           src=$(find inst -name vmlinuz.efi | head -1)
           [ -n "$src" ] || { echo "::error::no vmlinuz.efi in the installer"; exit 1; }
-          sudo cp "$src" uki.efi; sudo chown "$USER" uki.efi   # root-only in the image
+          sudo cp "$src" uki.efi; sudo chown "$USER" uki.efi; sudo chmod 0644 uki.efi   # root-only in the image
           objcopy -O binary --only-section=.cmdline uki.efi cmdline.txt
           tr '\0' '\n' < cmdline.txt; echo
           ! grep -q 'module.sig_enforce' cmdline.txt || { echo "::error::module.sig_enforce still on the cmdline"; exit 1; }

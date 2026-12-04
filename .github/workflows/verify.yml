@@ -33,7 +33,7 @@ jobs:
             rm -rf inst && mkdir inst && crane export "$ref" - | tar -x -C inst
             src=$(find inst -name vmlinuz.efi | head -1)
             [ -n "$src" ] || { echo "::error::$node: no vmlinuz.efi"; exit 1; }
-            sudo cp "$src" uki.efi; sudo chown "$USER" uki.efi
+            sudo cp "$src" uki.efi; sudo chown "$USER" uki.efi; sudo chmod 0644 uki.efi
             objcopy -O binary --only-section=.cmdline uki.efi cmdline.txt
             tr '\0' '\n' < cmdline.txt; echo
             ! grep -q 'module.sig_enforce' cmdline.txt || { echo "::error::$node: module.sig_enforce on the cmdline"; exit 1; }
