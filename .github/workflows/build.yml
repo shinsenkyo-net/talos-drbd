@@ -2,7 +2,7 @@ name: build
 
 # Builds, for Talos v1.13.13 on amd64:
 #   ghcr.io/shinsenkyo-net/drbd:<ver>                  system extension: DRBD 9.3.5 + patches/
-#   ghcr.io/shinsenkyo-net/<node>-installer:<tag>      installers for zig, blink, wtr, xe, sli: their
+#   ghcr.io/shinsenkyo-net/<node>-installer:<tag>      installers for zig, blink, wtr, xe, sli, xcy01: their
 #                                                      official extensions with our drbd in
 #                                                      place of siderolabs/drbd; UKI without
 #                                                      module.sig_enforce
@@ -17,6 +17,14 @@ on:
         default: true
       reuse_run:
         description: take the module from this earlier run's artifact instead of rebuilding
+        type: string
+        default: ""
+      reuse_extension:
+        description: skip module and extension, build installers on this pushed extension (ghcr.io/shinsenkyo-net/drbd@sha256:...)
+        type: string
+        default: ""
+      nodes:
+        description: build only these installers (space-separated matrix nodes, empty = all)
         type: string
         default: ""
 
@@ -38,7 +46,7 @@ env:
 
 jobs:
   module:
-    if: inputs.reuse_run == ''
+    if: inputs.reuse_run == '' && inputs.reuse_extension == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
@@ -118,7 +126,7 @@ jobs:
 
   extension:
     needs: module
-    if: ${{ !cancelled() && needs.module.result != 'failure' }}
+    if: ${{ !cancelled() && inputs.reuse_extension == '' && needs.module.result != 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -172,7 +180,7 @@ jobs:
 
   installer:
     needs: extension
-    if: ${{ !cancelled() && inputs.push && needs.extension.result == 'success' }}
+    if: ${{ !cancelled() && inputs.push && (needs.extension.result == 'success' || (inputs.reuse_extension != '' && needs.extension.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -196,10 +204,26 @@ jobs:
           - node: sli
             extensions: i915 intel-ucode nonfree-kmod-nvidia-lts nvidia-container-toolkit-lts
             kernel_args: ""
+          - node: xcy01     # the control plane, since 2026-12-13
+            extensions: cloudflared intel-ucode realtek-firmware
+            kernel_args: ""
     steps:
+      - name: Selected?
+        id: sel
+        env:
+          NODES: ${{ inputs.nodes }}
+        run: |
+          if [ -z "$NODES" ] || [[ " $NODES " == *" ${{ matrix.node }} "* ]]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "not in nodes='$NODES', skipping"
+          fi
+
       - uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7
+        if: steps.sel.outputs.build == 'true'
 
       - name: Resolve the official extensions by digest
+        if: steps.sel.outputs.build == 'true'
         env:
           EXTS: ${{ matrix.extensions }}
         run: |
@@ -211,9 +235,10 @@ jobs:
             [ -n "$img" ] || { echo "::error::$e not in extensions:$TALOS"; exit 1; }
             echo "$img" | tee -a "$RUNNER_TEMP/exts"
           done
-          echo "${{ needs.extension.outputs.ref }}" | tee -a "$RUNNER_TEMP/exts"
+          echo "${{ inputs.reuse_extension || needs.extension.outputs.ref }}" | tee -a "$RUNNER_TEMP/exts"
 
       - name: Build the installer (imager)
+        if: steps.sel.outputs.build == 'true'
         env:
           ARGS: ${{ matrix.kernel_args }}
         run: |
@@ -231,6 +256,7 @@ jobs:
           ls -la "$RUNNER_TEMP/out"
 
       - name: Push
+        if: steps.sel.outputs.build == 'true'
         id: push
         run: |
           set -euo pipefail
@@ -243,6 +269,7 @@ jobs:
           sed 's/^/  - /' "$RUNNER_TEMP/exts" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check the pushed installer's UKI cmdline
+        if: steps.sel.outputs.build == 'true'
         env:
           REF: ${{ steps.push.outputs.ref }}
           ARGS: ${{ matrix.kernel_args }}
